@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""Executable entry point. Run from the repository root: ./nmap-mastery <ip> --name <machine>."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from nmap_mastery.cli import main  # noqa: E402
+
+main()
