@@ -54,9 +54,8 @@ class ResolveMachineDirTests(unittest.TestCase):
                 workspace.resolve_machine_dir(str(file_path), None, "10.129.0.1")
 
     def test_name_uses_base_dir(self) -> None:
-        with mock.patch.object(workspace, "BASE_DIR", self.root), \
-                mock.patch("builtins.input", return_value=""):
-            result = workspace.resolve_machine_dir(None, "lame", "10.129.0.1")
+        with mock.patch("builtins.input", return_value=""):
+            result = workspace.resolve_machine_dir(None, "lame", "10.129.0.1", self.root)
         self.assertEqual(result, self.root / "lame")
         self.assertTrue((result / "scans").is_dir())
 

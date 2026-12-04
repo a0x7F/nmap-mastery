@@ -2,17 +2,16 @@
 Machine folder: choosing the path and keeping its layout.
 
 Contract: resolve_machine_dir returns an existing folder that contains scans/.
-The path comes from --dir, from --name (a folder under BASE_DIR) or from a prompt.
-A missing folder is created only after confirmation. Declining lets the user
-enter another path or abort. Paths may contain ~ and environment variables.
-NMAP_MASTERY_BASE overrides the base directory.
+The path comes from --dir, from --name (a folder under the base folder) or from a prompt.
+The base folder is resolved in config.py. A missing folder is created only after
+confirmation. Declining lets the user enter another path or abort. Paths may contain
+~ and environment variables.
 """
 import os
 from pathlib import Path
 
 from nmap_mastery.prompts import ask_text, ask_yes_no
 
-BASE_DIR = Path(os.environ.get("NMAP_MASTERY_BASE", Path.home() / "Desktop" / "labshtb")).expanduser()
 SCANS_SUBDIR = "scans"
 
 
@@ -42,22 +41,24 @@ def ensure_machine_dir(machine_dir: Path) -> Path | None:
     return machine_dir
 
 
-def resolve_machine_dir(dir_arg: str | None, name_arg: str | None, target_ip: str) -> Path:
+def resolve_machine_dir(dir_arg: str | None, name_arg: str | None, target_ip: str,
+                        base_dir: Path | None = None) -> Path:
     """
     Determine the machine folder, asking again until one is ready.
 
     @param dir_arg: path from --dir or None
     @param name_arg: name from --name or None
     @param target_ip: target address, used as the suggested name when both are missing
+    @param base_dir: base folder, required unless dir_arg is given
     @returns: existing folder containing scans/
     @throws SystemExit: when the user aborts path selection
     """
     if dir_arg:
         candidate = expand_path(dir_arg)
     elif name_arg:
-        candidate = BASE_DIR / name_arg
+        candidate = base_dir / name_arg
     else:
-        candidate = expand_path(ask_text("Machine folder", str(BASE_DIR / target_ip)))
+        candidate = expand_path(ask_text("Machine folder", str(base_dir / target_ip)))
 
     while True:
         try:

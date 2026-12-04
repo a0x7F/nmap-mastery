@@ -10,7 +10,7 @@ Only scan targets you are authorized to test. The tool asks for this confirmatio
 - Follow-up questions only when they apply: version intensity only with `-sV`, the number of UDP ports only with UDP.
 - Live progress bar per stage: scan phase, percent done and time left, from nmap's own estimates (`--stats-every 5s`).
 - Staged scanning: open TCP ports first, then version detection and scripts on those ports only, then UDP.
-- One folder per machine. A missing folder is created after confirmation.
+- One folder per machine under a base folder chosen on the first run. A missing folder is created after confirmation.
 - Results saved with `-oA` (normal, XML, grepable) and a timestamp, so nothing is overwritten. A second run in the same minute gets a `-2`, `-3`, ... suffix.
 - `session.md` in each machine folder records every command with date and result (`ok`, `exit <code>`, `interrupted`).
 - Port summary tables parsed from the XML output. UDP shows `open` and `open|filtered`.
@@ -64,12 +64,23 @@ chmod +x nmap-mastery
 Choosing the machine folder:
 
 ```bash
-./nmap-mastery <ip> --name lame               # ~/Desktop/labshtb/lame
+./nmap-mastery <ip> --name lame               # <base>/lame
 ./nmap-mastery <ip> --dir ~/htb/active/lame   # any path, ~ and $VARS are expanded
-./nmap-mastery <ip>                           # prompts, suggests ~/Desktop/labshtb/<ip>
+./nmap-mastery <ip>                           # prompts, suggests <base>/<ip>
 ```
 
-Set `NMAP_MASTERY_BASE` to change the base directory used by `--name`. `python3 -m nmap_mastery` works as well.
+`python3 -m nmap_mastery` works as well.
+
+## Base folder
+
+The first run asks once where machine folders should go (suggested: `~/Desktop/labshtb`), creates it and saves the answer in `~/.config/nmap-mastery/config.json` (`$XDG_CONFIG_HOME` is respected). Every run prints the base folder it uses.
+
+```bash
+./nmap-mastery --setup                        # choose it again
+NMAP_MASTERY_BASE=~/pg ./nmap-mastery <ip> --name box   # one-off override
+```
+
+Order: `NMAP_MASTERY_BASE` over the config file over the first-run question. The environment variable wins so a single run can go elsewhere without changing the saved setting. `--dir` does not use the base folder at all.
 
 Run the tool as a normal user. It calls `sudo nmap` itself.
 

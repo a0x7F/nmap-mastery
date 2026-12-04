@@ -5,6 +5,7 @@ Usage:
   ./nmap-mastery <ip> --name lame               folder ~/Desktop/labshtb/lame
   ./nmap-mastery <ip> --dir ~/htb/active/lame   any path
   ./nmap-mastery <ip>                           asks for the folder
+  ./nmap-mastery --setup                        choose the base folder again
 """
 import argparse
 import ipaddress
@@ -14,6 +15,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from nmap_mastery.config import config_path, resolve_base_dir, run_setup
 from nmap_mastery.prompts import ask_choice, ask_yes_no
 from nmap_mastery.questions import DOC, QUESTIONS, Question
 from nmap_mastery.report import SESSION_LOG_NAME, append_session_log, print_summary
@@ -36,11 +38,16 @@ class ScanInterrupted(Exception):
 def parse_arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="nmap-mastery",
                                      description="Guided nmap scans, every option explained.")
-    parser.add_argument("ip", help="target IP address")
+    parser.add_argument("ip", nargs="?", help="target IP address")
     location = parser.add_mutually_exclusive_group()
     location.add_argument("-d", "--dir", help="machine folder path")
-    location.add_argument("-n", "--name", help="machine name, folder under the base directory")
-    return parser.parse_args()
+    location.add_argument("-n", "--name", help="machine name, folder under the base folder")
+    parser.add_argument("--setup", action="store_true",
+                        help="choose the base folder for machine folders and save it")
+    args = parser.parse_args()
+    if args.ip is None and not args.setup:
+        parser.error("the target IP address is required")
+    return args
 
 
 def is_asked(question: Question, answers: Answers) -> bool:
@@ -159,6 +166,10 @@ def main() -> None:
 
 def run_cli() -> None:
     args = parse_arguments()
+    if args.setup:
+        run_setup(config_path())
+        if args.ip is None:
+            return
     try:
         ipaddress.ip_address(args.ip)
     except ValueError:
@@ -169,7 +180,8 @@ def run_cli() -> None:
                       DOC + "legal-issues.html"):
         sys.exit("[!] No authorization, no scan.")
 
-    machine_dir = resolve_machine_dir(args.dir, args.name, args.ip)
+    base_dir = None if args.dir else resolve_base_dir()
+    machine_dir = resolve_machine_dir(args.dir, args.name, args.ip, base_dir)
     answers = collect_answers()
     print_plan(machine_dir, answers)
     if not ask_yes_no("\nStart?", True):
