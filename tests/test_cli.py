@@ -93,24 +93,66 @@ class QuestionFlowTests(unittest.TestCase):
         with mock.patch("builtins.input", return_value=""), mock.patch("builtins.print"):
             self.assertEqual(cli.collect_answers(), default_answers())
 
+    @staticmethod
+    def answers_by_key(**typed: str) -> list[str]:
+        """Input sequence: the typed text for named questions, Enter for the rest. Ends at udp."""
+        keys = [question.key for question in QUESTIONS]
+        return [typed.get(key, "") for key in keys[:keys.index("udp_top_ports")]]
+
     def test_follow_up_skipped_when_parent_is_no(self) -> None:
-        asked = []
-
-        def fake_input(prompt: str) -> str:
-            asked.append(prompt)
-            return "n" if prompt.startswith("Scan UDP") else ""
-
-        with mock.patch("builtins.input", side_effect=fake_input), mock.patch("builtins.print"):
-            result = cli.collect_answers()
+        inputs = self.answers_by_key(udp="n")
+        with mock.patch("builtins.input", side_effect=inputs), mock.patch("builtins.print"):
+            result = cli.collect_answers()  # a further input() call would raise StopIteration
         self.assertFalse(result["udp"])
-        self.assertEqual(len(asked), len(QUESTIONS) - 1)
 
     def test_choice_by_number(self) -> None:
-        def fake_input(prompt: str) -> str:
-            return "1" if "Choice [1-2" in prompt else ""
-
-        with mock.patch("builtins.input", side_effect=fake_input), mock.patch("builtins.print"):
+        inputs = self.answers_by_key(timing="1") + [""]
+        with mock.patch("builtins.input", side_effect=inputs), mock.patch("builtins.print"):
             self.assertEqual(cli.collect_answers()["timing"], "-T3")
+
+    def test_invalid_answer_asks_again(self) -> None:
+        inputs = ["maybe"] + self.answers_by_key(skip_discovery="n") + [""]
+        with mock.patch("builtins.input", side_effect=inputs), mock.patch("builtins.print"):
+            self.assertFalse(cli.collect_answers()["skip_discovery"])
+
+
+DOWN_XML = ('<?xml version="1.0"?><nmaprun><runstats><finished/>'
+            '<hosts up="0" down="1" total="1"/></runstats></nmaprun>')
+UP_XML = ('<?xml version="1.0"?><nmaprun><host><ports>'
+          '<port protocol="tcp" portid="22"><state state="open"/></port></ports></host>'
+          '<runstats><hosts up="1" down="0" total="1"/></runstats></nmaprun>')
+
+
+class HostDownTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.machine_dir = Path(self.temp_dir.name) / "box"
+        (self.machine_dir / "scans").mkdir(parents=True)
+        self.commands: list[list[str]] = []
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    def fake_run(self, command: list[str], stage: str) -> None:
+        self.commands.append(command)
+        xml = UP_XML if "-Pn" in command else DOWN_XML
+        Path(f"{command[command.index('-oA') + 1]}.xml").write_text(xml, encoding="utf-8")
+
+    def scan(self, answer: str) -> None:
+        answers = {**minimal_answers(), "skip_discovery": False}
+        with mock.patch.object(cli, "run_nmap", side_effect=self.fake_run), \
+                mock.patch("builtins.input", return_value=answer), mock.patch("builtins.print"):
+            cli.run_scan("10.129.0.1", self.machine_dir, answers)
+
+    def test_down_host_retried_with_pn(self) -> None:
+        self.scan("")
+        self.assertEqual(len(self.commands), 2)
+        self.assertNotIn("-Pn", self.commands[0])
+        self.assertIn("-Pn", self.commands[1])
+
+    def test_down_host_declined_stops(self) -> None:
+        self.scan("n")
+        self.assertEqual(len(self.commands), 1)
 
 
 class MainAbortTests(unittest.TestCase):

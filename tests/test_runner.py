@@ -9,7 +9,7 @@ from pathlib import Path
 
 from nmap_mastery.progress import Progress, parse_progress, render_bar
 from nmap_mastery.questions import default_answers
-from nmap_mastery.runner import (run_nmap, build_tcp_detail_args, build_tcp_discovery_args,
+from nmap_mastery.runner import (line_buffered, run_nmap, build_tcp_detail_args, build_tcp_discovery_args,
                                  build_udp_args, find_closed_port, parse_open_ports,
                                  parse_ports)
 
@@ -186,6 +186,17 @@ class RunNmapTests(unittest.TestCase):
         self.assertIn("[############------------]  50.0% ~0:00:30 left", text)
         self.assertNotIn("Stats:", text)
         self.assertNotIn("Timing: About", text)
+
+    def test_finished_line_with_duration(self) -> None:
+        self.assertIn("Stage 1/1 TCP ports | finished in 0:0", self.run_fake(0))
+
+    def test_stdbuf_added_after_sudo_when_installed(self) -> None:
+        with mock.patch("shutil.which", return_value="/usr/bin/stdbuf"):
+            self.assertEqual(line_buffered(["sudo", "nmap", "-sS"]),
+                             ["sudo", "stdbuf", "-oL", "nmap", "-sS"])
+        with mock.patch("shutil.which", return_value=None):
+            self.assertEqual(line_buffered(["sudo", "nmap"]), ["sudo", "nmap"])
+        self.assertEqual(line_buffered(["python", "-c", "x"]), ["python", "-c", "x"])
 
     def test_nonzero_exit_raises(self) -> None:
         with self.assertRaises(subprocess.CalledProcessError) as caught:

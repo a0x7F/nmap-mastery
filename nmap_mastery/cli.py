@@ -16,12 +16,13 @@ from datetime import datetime
 from pathlib import Path
 
 from nmap_mastery.config import config_path, resolve_base_dir, run_setup
-from nmap_mastery.prompts import ask_choice, ask_yes_no
+from nmap_mastery.prompts import (ask_question_choice, ask_question_yes_no, ask_yes_no, bold,
+                                  print_question_header)
 from nmap_mastery.questions import DOC, QUESTIONS, Question
 from nmap_mastery.report import SESSION_LOG_NAME, append_session_log, print_summary
 from nmap_mastery.runner import (Answers, build_nmap_command, build_tcp_detail_args,
                                  build_tcp_discovery_args, build_udp_args, find_closed_port,
-                                 parse_open_ports, parse_ports, run_nmap)
+                                 host_is_up, parse_open_ports, parse_ports, run_nmap)
 from nmap_mastery.workspace import SCANS_SUBDIR, resolve_machine_dir
 
 UDP_STATES = ("open", "open|filtered")
@@ -55,19 +56,20 @@ def is_asked(question: Question, answers: Answers) -> bool:
     return question.depends_on is None or bool(answers.get(question.depends_on))
 
 
-def ask_question(question: Question) -> bool | str:
-    print(f"\n  {question.description}")
+def ask_question(number: int, question: Question) -> bool | str:
+    print_question_header(number, len(QUESTIONS), question.question, question.description)
     if question.options:
-        return ask_choice(question.question, question.options, str(question.default), question.doc_url)
-    return ask_yes_no(question.question, bool(question.default), question.doc_url)
+        return ask_question_choice(question.options, str(question.default), question.doc_url)
+    return ask_question_yes_no(bool(question.default), question.doc_url)
 
 
 def collect_answers() -> Answers:
     """Ask every question in order. Skipped follow-ups keep their default, which is then unused."""
-    print("\nEnter = default, ? = documentation link.")
+    print(f"\n{bold('Scan options')}: Enter on every question gives a solid scan of one lab host.")
     answers: Answers = {}
-    for question in QUESTIONS:
-        answers[question.key] = ask_question(question) if is_asked(question, answers) else question.default
+    for number, question in enumerate(QUESTIONS, start=1):
+        answers[question.key] = (ask_question(number, question) if is_asked(question, answers)
+                                 else question.default)
     return answers
 
 
@@ -79,7 +81,7 @@ def format_answer(value: bool | str) -> str:
 
 def print_plan(machine_dir: Path, answers: Answers) -> None:
     """Show the folder and every answer that applies."""
-    print(f"\nFolder: {machine_dir}")
+    print(f"\n{bold('Plan')}\n  Folder: {machine_dir}")
     for question in QUESTIONS:
         if is_asked(question, answers):
             print(f"  {question.question:<44} {format_answer(answers[question.key])}")
@@ -102,6 +104,14 @@ def unique_stamp(scan_dir: Path, now: datetime | None = None) -> str:
         stamp = f"{base}-{counter}"
         counter += 1
     return stamp
+
+
+def print_no_open_ports_hint(answers: Answers) -> None:
+    """The host is up but stage 1 found nothing: say what to check next."""
+    print("\n[!] The host is up, but no open TCP port was found.")
+    if not answers["all_ports"]:
+        print("    Only the 1000 most common ports were scanned. Services may be on higher ports: try -p-.")
+    print("    Check that the VPN is up (ip a show tun0) and that the machine IP is current.")
 
 
 def run_scan(target_ip: str, machine_dir: Path, answers: Answers) -> None:
@@ -138,7 +148,19 @@ def run_scan(target_ip: str, machine_dir: Path, answers: Answers) -> None:
         return Path(f"{output_base}.xml")
 
     discovery_xml = run_and_log("tcp-ports", "TCP ports", build_tcp_discovery_args(answers))
+    if not host_is_up(discovery_xml):
+        print(f"\n[!] nmap thinks {target_ip} is down: it did not answer host discovery (ping),\n"
+              f"    so no ports were scanned. HTB machines, especially Windows, often drop ping.")
+        if not ask_yes_no("    Repeat stage 1 with -Pn (treat the host as up)?", True,
+                          DOC + "man-host-discovery.html"):
+            print("[!] Stopped. Check the VPN (ip a show tun0) and the IP, or run again with -Pn.")
+            return
+        answers = {**answers, "skip_discovery": True}
+        stage_total += 1
+        discovery_xml = run_and_log("tcp-ports-pn", "TCP ports (-Pn)", build_tcp_discovery_args(answers))
     tcp_ports = parse_open_ports(discovery_xml)
+    if not tcp_ports:
+        print_no_open_ports_hint(answers)
 
     detail_args = build_tcp_detail_args(answers, [entry["port"] for entry in tcp_ports],
                                         find_closed_port(discovery_xml))

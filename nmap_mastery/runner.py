@@ -5,7 +5,9 @@ Every run saves -oA output, so results stay on disk and an interrupted
 scan can be resumed with `nmap --resume <file>`.
 """
 import shlex
+import shutil
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -74,6 +76,19 @@ def build_nmap_command(target_ip: str, output_base: Path, scan_args: list[str]) 
             "-oA", str(output_base), target_ip]
 
 
+def line_buffered(command: list[str]) -> list[str]:
+    """
+    Command as actually started: with `stdbuf -oL` after sudo when stdbuf is installed.
+
+    nmap's stdout is block-buffered when it goes to a pipe, so its timing lines would
+    arrive only at the end of the scan and the progress bar would never move.
+    The logged command stays without stdbuf.
+    """
+    if command[:1] == ["sudo"] and shutil.which("stdbuf"):
+        return ["sudo", "stdbuf", "-oL", *command[1:]]
+    return command
+
+
 def run_nmap(command: list[str], stage: str) -> None:
     """
     Print and run an nmap command. Timing lines become a live progress bar, other output is shown as is.
@@ -88,7 +103,8 @@ def run_nmap(command: list[str], stage: str) -> None:
     """
     print(f"\n[*] {shlex.join(command)}\n")
     display = ProgressDisplay(stage)
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    started = time.monotonic()
+    process = subprocess.Popen(line_buffered(command), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                text=True, errors="replace", bufsize=1)
     try:
         display.start()
@@ -112,6 +128,8 @@ def run_nmap(command: list[str], stage: str) -> None:
         process.stdout.close()
 
     return_code = process.wait()
+    elapsed = int(time.monotonic() - started)
+    print(f"{stage} | finished in {elapsed // 60}:{elapsed % 60:02d}", flush=True)
     if return_code != 0:
         raise subprocess.CalledProcessError(return_code, command)
 
@@ -146,6 +164,15 @@ def parse_ports(xml_path: Path, states: tuple[str, ...] = ("open",)) -> list[dic
             "version": version,
         })
     return found_ports
+
+
+def host_is_up(xml_path: Path) -> bool:
+    """
+    Whether nmap saw the host as up. Without -Pn a host that drops ping counts as down,
+    and nmap then scans no ports at all. Missing run stats count as up.
+    """
+    hosts = ET.parse(xml_path).getroot().find("runstats/hosts")
+    return hosts is None or hosts.get("up") != "0"
 
 
 def parse_open_ports(xml_path: Path) -> list[dict]:

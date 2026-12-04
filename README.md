@@ -8,7 +8,8 @@ Only scan targets you are authorized to test. The tool asks for this confirmatio
 
 - No presets. Every option is a question with its description printed first, based on the [nmap reference guide](https://nmap.org/book/man.html). Enter keeps the default, `?` prints the documentation link.
 - Follow-up questions only when they apply: version intensity only with `-sV`, the number of UDP ports only with UDP.
-- Live progress bar per stage: scan phase, percent done and time left, from nmap's own estimates (`--stats-every 5s`).
+- Live progress bar per stage: scan phase, percent done and time left, from nmap's own estimates (`--stats-every 5s`). nmap runs under `stdbuf -oL` so the estimates arrive live. Each stage ends with its duration.
+- If nmap reports the host as down (no ping reply), the tool explains why and offers to repeat stage 1 with `-Pn`. If the host is up but no port is open, it says what to check.
 - Staged scanning: open TCP ports first, then version detection and scripts on those ports only, then UDP.
 - One folder per machine under a base folder chosen on the first run. A missing folder is created after confirmation.
 - Results saved with `-oA` (normal, XML, grepable) and a timestamp, so nothing is overwritten. A second run in the same minute gets a `-2`, `-3`, ... suffix.
@@ -100,6 +101,7 @@ lame/
 - `open|filtered` on UDP means nmap got no answer. The port may be open or dropped by a firewall. `-sV` on that port can tell them apart.
 - OS detection works best with at least one open and one closed port. The detail stage adds one closed port from stage 1. Older nmap versions do not list collapsed closed ports in XML. Then only open ports are scanned and nmap may warn that the OS guess is unreliable.
 - NSE script output is not in the table. Read `tcp-detail-*.nmap`.
+- Stages shorter than 5 seconds show no bar, only the duration.
 - Time left is nmap's estimate. It is rough in the first seconds of a phase and on UDP.
 - `--resume` continues only the interrupted stage. Later stages have to be run again.
 - After Ctrl+C nmap gets 10 seconds to save partial output. A second Ctrl+C stops it at once.
