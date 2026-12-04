@@ -1,3 +1,3 @@
-"""nmap-mastery: guided, documented nmap scans with safe/balanced/aggressive presets."""
+"""nmap-mastery: guided nmap scans, every option explained."""
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"

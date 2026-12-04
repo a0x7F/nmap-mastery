@@ -1,5 +1,5 @@
 """
-Building nmap commands, running them and reading XML results.
+Building nmap commands from the answers, running them with a live progress bar and reading XML results.
 
 Every run saves -oA output, so results stay on disk and an interrupted
 scan can be resumed with `nmap --resume <file>`.
@@ -9,81 +9,126 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from nmap_mastery.presets import Preset
+from nmap_mastery.progress import STATS_INTERVAL, ProgressDisplay, is_stats_line, parse_progress
+
+Answers = dict[str, bool | str]
+
+# How long nmap gets to write partial output after Ctrl+C before it is killed.
+INTERRUPT_GRACE_SECONDS = 10
 
 
-def build_tcp_discovery_args(preset: Preset, choices: dict[str, bool]) -> list[str]:
+def build_tcp_discovery_args(answers: Answers) -> list[str]:
     """Stage 1: which TCP ports are open, without -sV or scripts."""
-    args = ["-sS", preset.timing, "--reason"]
-    if choices["all_ports"]:
+    args = ["-sS", str(answers["timing"]), "--reason"]
+    if answers["all_ports"]:
         args.append("-p-")
-    if choices["skip_discovery"]:
+    if answers["skip_discovery"]:
         args.append("-Pn")
-    if preset.max_retries is not None:
-        args += ["--max-retries", str(preset.max_retries)]
+    if answers["limit_retries"]:
+        args += ["--max-retries", "3"]
     return args
 
 
-def build_tcp_detail_args(preset: Preset, choices: dict[str, bool],
-                          open_ports: list[str]) -> list[str] | None:
-    """Stage 2: detailed probes on open ports only. None when there is nothing to do."""
+def build_tcp_detail_args(answers: Answers, open_ports: list[str],
+                          closed_port: str | None = None) -> list[str] | None:
+    """
+    Stage 2: detailed probes on open ports. None when there is nothing to do.
+
+    @param closed_port: a port stage 1 saw closed. Added only for -O, which needs one
+                        open and one closed port for a reliable guess.
+    """
     detail = []
-    if choices["version"]:
-        detail += ["-sV", "--version-intensity", str(preset.version_intensity)]
-    if choices["scripts"]:
-        detail += ["--script", preset.script_expression]
-    if choices["os_detection"]:
+    if answers["version"]:
+        detail += ["-sV", "--version-intensity", str(answers["version_intensity"])]
+    if answers["scripts"] != "none":
+        detail += ["--script", str(answers["scripts"])]
+    if answers["os_detection"]:
         detail.append("-O")
-    if choices["traceroute"]:
+    if answers["traceroute"]:
         detail.append("--traceroute")
     if not detail or not open_ports:
         return None
 
-    args = ["-sS", preset.timing, "--reason", "-p", ",".join(open_ports), *detail]
-    if choices["skip_discovery"]:
+    ports = list(open_ports)
+    if answers["os_detection"] and closed_port and closed_port not in ports:
+        ports.append(closed_port)
+    args = ["-sS", str(answers["timing"]), "--reason", "-p", ",".join(ports), *detail]
+    if answers["skip_discovery"]:
         args.append("-Pn")
     return args
 
 
-def build_udp_args(preset: Preset, choices: dict[str, bool]) -> list[str] | None:
+def build_udp_args(answers: Answers) -> list[str] | None:
     """Stage 3: most common UDP ports. None when UDP is not selected."""
-    if not choices["udp"]:
+    if not answers["udp"]:
         return None
-    args = ["-sU", preset.timing, "--reason", "--top-ports", str(preset.udp_top_ports)]
-    if choices["skip_discovery"]:
+    args = ["-sU", str(answers["timing"]), "--reason", "--top-ports", str(answers["udp_top_ports"])]
+    if answers["skip_discovery"]:
         args.append("-Pn")
     return args
 
 
-def run_nmap(target_ip: str, output_base: Path, scan_args: list[str]) -> tuple[Path, str]:
-    """
-    Run `sudo nmap` with -oA output.
+def build_nmap_command(target_ip: str, output_base: Path, scan_args: list[str]) -> list[str]:
+    """Full `sudo nmap` command with -oA output and periodic timing stats for the progress bar."""
+    return ["sudo", "nmap", *scan_args, "--stats-every", STATS_INTERVAL,
+            "-oA", str(output_base), target_ip]
 
-    @param target_ip: target address
-    @param output_base: output path without extension
-    @param scan_args: scan flags
-    @returns: (path to the XML file, command as text for the session log)
+
+def run_nmap(command: list[str], stage: str) -> None:
+    """
+    Print and run an nmap command. Timing lines become a live progress bar, other output is shown as is.
+
+    On Ctrl+C nmap receives the signal too. It gets INTERRUPT_GRACE_SECONDS to write its
+    partial output, so the scan can be resumed. A second Ctrl+C kills it at once.
+
+    @param command: from build_nmap_command
+    @param stage: label shown in front of the bar, e.g. "Stage 1/3 TCP ports"
     @throws subprocess.CalledProcessError: when nmap exits with an error
+    @throws KeyboardInterrupt: on Ctrl+C, after nmap has stopped
     """
-    command = ["sudo", "nmap", *scan_args, "-oA", str(output_base), target_ip]
-    command_text = shlex.join(command)
-    print(f"\n[*] {command_text}\n")
-    subprocess.run(command, check=True)
-    return Path(f"{output_base}.xml"), command_text
+    print(f"\n[*] {shlex.join(command)}\n")
+    display = ProgressDisplay(stage)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, errors="replace", bufsize=1)
+    try:
+        display.start()
+        for line in process.stdout:
+            progress = parse_progress(line)
+            if progress is not None:
+                display.update(progress)
+            elif not is_stats_line(line):
+                display.clear()
+                print(line, end="", flush=True)
+        display.clear()
+    except KeyboardInterrupt:
+        display.clear()
+        try:
+            process.wait(timeout=INTERRUPT_GRACE_SECONDS)
+        except (KeyboardInterrupt, subprocess.TimeoutExpired):
+            process.kill()
+            process.wait()
+        raise
+    finally:
+        process.stdout.close()
+
+    return_code = process.wait()
+    if return_code != 0:
+        raise subprocess.CalledProcessError(return_code, command)
 
 
-def parse_open_ports(xml_path: Path) -> list[dict]:
+def parse_ports(xml_path: Path, states: tuple[str, ...] = ("open",)) -> list[dict]:
     """
-    Read ports in the open state from nmap XML.
+    Read ports in the given states from nmap XML.
 
     @param xml_path: file written by -oA
-    @returns: list of dicts with port, protocol, service, version
+    @param states: port states to keep, e.g. ("open", "open|filtered") for UDP
+    @returns: list of dicts with port, protocol, state, service, version
     """
     root = ET.parse(xml_path).getroot()
-    open_ports = []
+    found_ports = []
     for port in root.iter("port"):
         state = port.find("state")
-        if state is None or state.get("state") != "open":
+        if state is None or state.get("state") not in states:
             continue
 
         service = port.find("service")
@@ -93,10 +138,42 @@ def parse_open_ports(xml_path: Path) -> list[dict]:
             parts = [service.get("product"), service.get("version"), service.get("extrainfo")]
             version = " ".join(part for part in parts if part)
 
-        open_ports.append({
+        found_ports.append({
             "port": port.get("portid"),
             "protocol": port.get("protocol"),
+            "state": state.get("state"),
             "service": name,
             "version": version,
         })
-    return open_ports
+    return found_ports
+
+
+def parse_open_ports(xml_path: Path) -> list[dict]:
+    """Ports in the open state only."""
+    return parse_ports(xml_path, ("open",))
+
+
+def find_closed_port(xml_path: Path) -> str | None:
+    """
+    Return one port that nmap saw as closed, or None.
+
+    Closed ports are usually collapsed into <extraports>. Newer nmap versions list
+    them in <extrareasons ports="1-21,23-79">, older ones do not, so None is possible.
+
+    @param xml_path: stage 1 XML
+    @returns: port number as text, or None
+    """
+    root = ET.parse(xml_path).getroot()
+    for port in root.iter("port"):
+        state = port.find("state")
+        if state is not None and state.get("state") == "closed":
+            return port.get("portid")
+    for extraports in root.iter("extraports"):
+        if extraports.get("state") != "closed":
+            continue
+        for reasons in extraports.iter("extrareasons"):
+            first_range = reasons.get("ports", "").split(",")[0]
+            first_port = first_range.split("-")[0].strip()
+            if first_port.isdigit():
+                return first_port
+    return None

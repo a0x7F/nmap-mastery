@@ -1,36 +1,51 @@
 # nmap-mastery
 
-A guided nmap wrapper for lab work (Hack The Box and similar). It asks before every scan step, explains each one with a link to the official nmap documentation, keeps one folder per machine, and logs every command it runs.
+A guided nmap wrapper for lab work (Hack The Box and similar). It asks a short series of questions, explains each option before you answer, shows a live progress bar while nmap runs, keeps one folder per machine, and logs every command it runs.
 
 Only scan targets you are authorized to test. The tool asks for this confirmation before anything else.
 
 ## Features
 
-- Three presets based on the [nmap reference guide](https://nmap.org/book/man.html): `safe`, `balanced`, `aggressive`.
-- Every step is confirmed with y/n. Enter keeps the preset default, `?` prints help and the documentation link.
+- No presets. Every option is a question with its description printed first, based on the [nmap reference guide](https://nmap.org/book/man.html). Enter keeps the default, `?` prints the documentation link.
+- Follow-up questions only when they apply: version intensity only with `-sV`, the number of UDP ports only with UDP.
+- Live progress bar per stage: scan phase, percent done and time left, from nmap's own estimates (`--stats-every 5s`).
 - Staged scanning: open TCP ports first, then version detection and scripts on those ports only, then UDP.
 - One folder per machine. A missing folder is created after confirmation.
-- Results saved with `-oA` (normal, XML, grepable) and a timestamp, so nothing is overwritten.
-- `session.md` in each machine folder records every command with date and preset.
-- Open-port summary table parsed from the XML output.
+- Results saved with `-oA` (normal, XML, grepable) and a timestamp, so nothing is overwritten. A second run in the same minute gets a `-2`, `-3`, ... suffix.
+- `session.md` in each machine folder records every command with date and result (`ok`, `exit <code>`, `interrupted`).
+- Port summary tables parsed from the XML output. UDP shows `open` and `open|filtered`.
+- Ctrl+C during a scan prints the exact `sudo nmap --resume` command for the interrupted stage.
 
-## Presets
+## Questions
 
-| | safe | balanced | aggressive |
-| --- | --- | --- | --- |
-| Timing | `-T3` | `-T4` | `-T4` + `--max-retries 3` |
-| TCP ports | top 1000 | all (`-p-`) | all (`-p-`) |
-| `-sV` | off by default, intensity 2 | intensity 7 | intensity 9 |
-| NSE scripts | `default and safe` | `default` (= `-sC`) | `default or vuln` |
-| `-O`, traceroute | off | off | on |
-| UDP | off (top 20 if enabled) | top 100 | top 100 |
+| Question | Choices | Default |
+| --- | --- | --- |
+| Skip host discovery | `-Pn` yes / no | yes |
+| All TCP ports | `-p-` / top 1000 | all |
+| Timing | `-T3` / `-T4` | `-T4` |
+| Limit retransmissions | `--max-retries 3` yes / no | no |
+| Service and version detection | `-sV` yes / no | yes |
+| Version intensity (only with `-sV`) | 2 / 7 / 9 | 7 |
+| NSE scripts | none / `default and safe` / `default` (= `-sC`) / `default or vuln` | `default` |
+| OS detection | `-O` yes / no | no |
+| Traceroute | `--traceroute` yes / no | no |
+| UDP | `-sU` yes / no | yes |
+| UDP ports (only with UDP) | top 20 / 100 / 1000 | 100 |
 
-Why these values, from the nmap documentation:
+Pressing Enter on every question gives a solid HTB scan. Why these defaults, from the nmap documentation:
 
-- `-T3` is the default timing, recommended for cautious scanning. Skipping `-sV` lowers the risk of crashing a service more than slower timing does, so `safe` leaves it off by default.
-- `-T4` is recommended for reasonably modern and reliable networks. `-T5` is described as too aggressive, so `aggressive` lowers `--max-retries` instead.
+- `-T4` is recommended for reasonably modern and reliable networks. `-T5` is described as too aggressive, so it is not offered.
+- Skipping `-sV` lowers the risk of crashing a service more than slower timing does.
 - `--min-rate` is not used. Sending faster than the network supports can make a scan take longer.
 - The `vuln` script category includes intrusive scripts. NSE scripts are not sandboxed.
+
+## Progress bar
+
+```text
+Stage 2/3 TCP details | Service scan [##########--------------]  41.7% ~0:00:35 left
+```
+
+The bar redraws in place. Each scan phase (port scan, service scan, NSE) counts from 0% again, so the stage number shows where you are in the whole scan. When output is redirected to a file, every update is a new line instead.
 
 ## Requirements
 
@@ -52,7 +67,6 @@ Choosing the machine folder:
 ./nmap-mastery <ip> --name lame               # ~/Desktop/labshtb/lame
 ./nmap-mastery <ip> --dir ~/htb/active/lame   # any path, ~ and $VARS are expanded
 ./nmap-mastery <ip>                           # prompts, suggests ~/Desktop/labshtb/<ip>
-./nmap-mastery <ip> --name lame --preset aggressive
 ```
 
 Set `NMAP_MASTERY_BASE` to change the base directory used by `--name`. `python3 -m nmap_mastery` works as well.
@@ -72,9 +86,12 @@ lame/
 
 ## Limitations
 
-- The summary table lists ports in the `open` state. UDP ports often end up `open|filtered`. Those are only in the `udp-*.nmap` files.
-- OS detection works best with at least one open and one closed port. The detail stage scans open ports only, so nmap may warn that the OS guess is unreliable.
+- `open|filtered` on UDP means nmap got no answer. The port may be open or dropped by a firewall. `-sV` on that port can tell them apart.
+- OS detection works best with at least one open and one closed port. The detail stage adds one closed port from stage 1. Older nmap versions do not list collapsed closed ports in XML. Then only open ports are scanned and nmap may warn that the OS guess is unreliable.
 - NSE script output is not in the table. Read `tcp-detail-*.nmap`.
+- Time left is nmap's estimate. It is rough in the first seconds of a phase and on UDP.
+- `--resume` continues only the interrupted stage. Later stages have to be run again.
+- After Ctrl+C nmap gets 10 seconds to save partial output. A second Ctrl+C stops it at once.
 
 ## Tests
 
